@@ -40,6 +40,7 @@
 const std = @import("std");
 const jni = @import("mob_zig.zig");
 const erts = @import("mob_erts.zig");
+const mobile_feed_stage = @import("mobile_feed_stage_schema.zig");
 
 // ── Logging tag for NIFs that log to Android logcat ──────────────────────
 
@@ -97,6 +98,90 @@ export fn nif_log2(
     const cstr: [*:0]const u8 = @ptrCast(&buf);
     _ = jni.__android_log_print(priority, ELIXIR_TAG, "%s", cstr);
     return erts.ok(env);
+}
+
+export fn nif_log_mobile_feed_stage(
+    env: ?*erts.ErlNifEnv,
+    argc: c_int,
+    argv: [*]const erts.ERL_NIF_TERM,
+) callconv(.c) erts.ERL_NIF_TERM {
+    var generation: [mobile_feed_stage.generation_length + 1]u8 = @splat(0);
+    var cycle: [16]u8 = @splat(0);
+    var stage: [32]u8 = @splat(0);
+    var outcome: [16]u8 = @splat(0);
+    var reason_code: [40]u8 = @splat(0);
+
+    if (argc != 7 or
+        !mobileFeedGeneration(env, argv[0], &generation) or
+        !mobileFeedAtom(env, argv[1], &cycle, &mobile_feed_stage.cycles) or
+        !mobileFeedAtom(env, argv[2], &stage, &mobile_feed_stage.stages) or
+        !mobileFeedAtom(env, argv[5], &outcome, &mobile_feed_stage.outcomes) or
+        !mobileFeedAtom(env, argv[6], &reason_code, &mobile_feed_stage.reason_codes))
+    {
+        return erts.badarg(env);
+    }
+
+    const duration_ms = mobileFeedTiming(env, argv[3]) orelse return erts.badarg(env);
+    const elapsed_ms = mobileFeedTiming(env, argv[4]) orelse return erts.badarg(env);
+    if (duration_ms > elapsed_ms) return erts.badarg(env);
+
+    const generation_cstr: [*:0]const u8 = @ptrCast(&generation);
+    const cycle_cstr: [*:0]const u8 = @ptrCast(&cycle);
+    const stage_cstr: [*:0]const u8 = @ptrCast(&stage);
+    const outcome_cstr: [*:0]const u8 = @ptrCast(&outcome);
+    const reason_code_cstr: [*:0]const u8 = @ptrCast(&reason_code);
+    _ = jni.__android_log_print(
+        jni.ANDROID_LOG_INFO,
+        ELIXIR_TAG,
+        "mobile_feed_stage connection_generation=%s cycle=%s stage=%s duration_ms=%.3f elapsed_ms=%.3f outcome=%s reason_code=%s",
+        generation_cstr,
+        cycle_cstr,
+        stage_cstr,
+        duration_ms,
+        elapsed_ms,
+        outcome_cstr,
+        reason_code_cstr,
+    );
+    return erts.ok(env);
+}
+
+fn mobileFeedGeneration(
+    env: ?*erts.ErlNifEnv,
+    term: erts.ERL_NIF_TERM,
+    out: *[mobile_feed_stage.generation_length + 1]u8,
+) bool {
+    var binary: erts.ErlNifBinary = undefined;
+    if (erts.enif_inspect_binary(env, term, &binary) == 0 or
+        binary.size != mobile_feed_stage.generation_length)
+    {
+        return false;
+    }
+
+    const value = binary.data[0..binary.size];
+    if (!mobile_feed_stage.validGeneration(value)) return false;
+
+    @memcpy(out[0..mobile_feed_stage.generation_length], value);
+    out[mobile_feed_stage.generation_length] = 0;
+    return true;
+}
+
+fn mobileFeedAtom(
+    env: ?*erts.ErlNifEnv,
+    term: erts.ERL_NIF_TERM,
+    out: []u8,
+    allowlist: []const []const u8,
+) bool {
+    if (erts.enif_get_atom(env, term, out.ptr, @intCast(out.len), erts.ERL_NIF_LATIN1) == 0) {
+        return false;
+    }
+    const value = std.mem.sliceTo(out, 0);
+    return mobile_feed_stage.allowedAtom(value, allowlist);
+}
+
+fn mobileFeedTiming(env: ?*erts.ErlNifEnv, term: erts.ERL_NIF_TERM) ?f64 {
+    const value = erts.getNumber(env, term) orelse return null;
+    if (!mobile_feed_stage.validTiming(value)) return null;
+    return value;
 }
 
 // ── NIF: resolve_ipv4/1 ──────────────────────────────────────────────────
@@ -3389,6 +3474,7 @@ const nif_funcs = [_]erts.ErlNifFunc{
     .{ .name = "color_scheme", .arity = 0, .fptr = nif_color_scheme, .flags = 0 },
     .{ .name = "log", .arity = 1, .fptr = nif_log, .flags = 0 },
     .{ .name = "log", .arity = 2, .fptr = nif_log2, .flags = 0 },
+    .{ .name = "log_mobile_feed_stage", .arity = 7, .fptr = nif_log_mobile_feed_stage, .flags = 0 },
     .{ .name = "set_transition", .arity = 1, .fptr = nif_set_transition, .flags = erts.ERL_NIF_DIRTY_JOB_CPU_BOUND },
     .{ .name = "set_root", .arity = 1, .fptr = nif_set_root, .flags = erts.ERL_NIF_DIRTY_JOB_CPU_BOUND },
     .{ .name = "set_theme", .arity = 1, .fptr = nif_set_theme, .flags = 0 },

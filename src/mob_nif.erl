@@ -5,6 +5,7 @@
     platform/0,
     color_scheme/0,
     log/1, log/2,
+    log_mobile_feed_stage/7,
     set_transition/1,
     set_root/1,
     set_theme/1,
@@ -125,6 +126,7 @@
     color_scheme/0,
     log/1,
     log/2,
+    log_mobile_feed_stage/7,
     set_transition/1,
     set_root/1,
     set_theme/1,
@@ -233,6 +235,8 @@ platform() -> erlang:nif_error(not_loaded).
 color_scheme() -> erlang:nif_error(not_loaded).
 log(_Msg) -> erlang:nif_error(not_loaded).
 log(_Level, _Msg) -> erlang:nif_error(not_loaded).
+log_mobile_feed_stage(_Generation, _Cycle, _Stage, _DurationMs, _ElapsedMs, _Outcome, _ReasonCode) ->
+    erlang:nif_error(not_loaded).
 set_transition(_Trans) -> erlang:nif_error(not_loaded).
 set_root(_Json) -> erlang:nif_error(not_loaded).
 
