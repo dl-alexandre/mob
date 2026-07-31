@@ -3,6 +3,7 @@
 // NIF functions (matches mob_nif.erl):
 //   platform/0         — returns :ios
 //   log/1, log/2       — NSLog
+//   log_mobile_feed_stage/7 — bounded public Unified Logging event
 //   set_transition/1   — stores transition atom for next set_root call
 //   set_root/1         — accepts JSON binary, parses to MobNode tree, pushes to MobViewModel
 //   register_tap/1     — register pid (or {pid,tag}), returns integer handle
@@ -13,9 +14,11 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <netdb.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <os/log.h>
 #include <sys/socket.h>
 // dlopen/dlsym are marked unavailable in iOS SDK headers but exist at runtime
 // in the iOS Simulator (macOS). Declare prototypes directly to bypass the header
@@ -1628,6 +1631,125 @@ static ERL_NIF_TERM nif_log2(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]
         return enif_make_badarg(env);
     }
     NSLog(@"[%s] %s", level, buf);
+    return enif_make_atom(env, "ok");
+}
+
+// `NSLog` redacts dynamic strings from Unified Logging on iOS 26+. This
+// dedicated schema can mark every field public because native validation
+// proves that no caller-controlled text reaches the log.
+
+#define MOBILE_FEED_GENERATION_LENGTH 22
+#define MOBILE_FEED_MAX_TIMING_MS 2147483647.0
+
+static const char *const mobile_feed_cycles[] = {"cold", "reconnect", "origin_switch"};
+static const char *const mobile_feed_stages[] = {
+    "app_start",           "profile_restored",         "dns_resolved",      "dependencies_ready",
+    "client_started",      "database_ready",           "root_started",      "connect_requested",
+    "transport_connected", "mobile_join_replied",      "snapshot_received", "snapshot_accepted",
+    "snapshot_rejected",   "first_cards_render_ready", "no_configuration",  "disconnected",
+};
+static const char *const mobile_feed_outcomes[] = {"started", "succeeded", "failed", "skipped"};
+static const char *const mobile_feed_reason_codes[] = {
+    "none",
+    "no_configuration",
+    "transport_disconnected",
+    "dns_resolved",
+    "dns_ip_literal",
+    "dns_invalid_url",
+    "dns_resolution_failed",
+    "invalid_payload",
+    "transport_not_ready",
+    "connection_generation_mismatch",
+    "connection_cycle_mismatch",
+    "invalid_snapshot_version",
+    "invalid_origin",
+    "unknown_origin",
+    "origin_mismatch",
+    "state_unavailable",
+    "snapshot_version_regression",
+};
+
+static int mobile_feed_generation(ErlNifEnv *env, ERL_NIF_TERM term,
+                                  char out[MOBILE_FEED_GENERATION_LENGTH + 1]) {
+    ErlNifBinary binary;
+    if (!enif_inspect_binary(env, term, &binary) || binary.size != MOBILE_FEED_GENERATION_LENGTH) {
+        return 0;
+    }
+
+    for (size_t i = 0; i < binary.size; i++) {
+        unsigned char value = binary.data[i];
+        if (!((value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') ||
+              (value >= '0' && value <= '9') || value == '_' || value == '-')) {
+            return 0;
+        }
+    }
+
+    unsigned char last = binary.data[MOBILE_FEED_GENERATION_LENGTH - 1];
+    if (!(last == 'A' || last == 'Q' || last == 'g' || last == 'w')) {
+        return 0;
+    }
+
+    memcpy(out, binary.data, MOBILE_FEED_GENERATION_LENGTH);
+    out[MOBILE_FEED_GENERATION_LENGTH] = '\0';
+    return 1;
+}
+
+static int mobile_feed_atom(ErlNifEnv *env, ERL_NIF_TERM term, char *out, size_t out_size,
+                            const char *const *allowlist, size_t allowlist_size) {
+    if (!enif_get_atom(env, term, out, (unsigned int)out_size, ERL_NIF_LATIN1)) {
+        return 0;
+    }
+
+    for (size_t i = 0; i < allowlist_size; i++) {
+        if (strcmp(out, allowlist[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int mobile_feed_timing(ErlNifEnv *env, ERL_NIF_TERM term, double *out) {
+    if (!enif_get_double(env, term, out)) {
+        int integer_value;
+        if (!enif_get_int(env, term, &integer_value)) {
+            return 0;
+        }
+        *out = (double)integer_value;
+    }
+    return isfinite(*out) && *out >= 0.0 && *out <= MOBILE_FEED_MAX_TIMING_MS;
+}
+
+#define MOBILE_FEED_ALLOWLIST_SIZE(values) (sizeof(values) / sizeof((values)[0]))
+
+static ERL_NIF_TERM nif_log_mobile_feed_stage(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+    char generation[MOBILE_FEED_GENERATION_LENGTH + 1] = {0};
+    char cycle[16] = {0};
+    char stage[32] = {0};
+    char outcome[16] = {0};
+    char reason_code[40] = {0};
+    double duration_ms;
+    double elapsed_ms;
+
+    if (argc != 7 || !mobile_feed_generation(env, argv[0], generation) ||
+        !mobile_feed_atom(env, argv[1], cycle, sizeof(cycle), mobile_feed_cycles,
+                          MOBILE_FEED_ALLOWLIST_SIZE(mobile_feed_cycles)) ||
+        !mobile_feed_atom(env, argv[2], stage, sizeof(stage), mobile_feed_stages,
+                          MOBILE_FEED_ALLOWLIST_SIZE(mobile_feed_stages)) ||
+        !mobile_feed_timing(env, argv[3], &duration_ms) ||
+        !mobile_feed_timing(env, argv[4], &elapsed_ms) || duration_ms > elapsed_ms ||
+        !mobile_feed_atom(env, argv[5], outcome, sizeof(outcome), mobile_feed_outcomes,
+                          MOBILE_FEED_ALLOWLIST_SIZE(mobile_feed_outcomes)) ||
+        !mobile_feed_atom(env, argv[6], reason_code, sizeof(reason_code), mobile_feed_reason_codes,
+                          MOBILE_FEED_ALLOWLIST_SIZE(mobile_feed_reason_codes))) {
+        return enif_make_badarg(env);
+    }
+
+    os_log_with_type(
+        OS_LOG_DEFAULT, OS_LOG_TYPE_DEFAULT,
+        "mobile_feed_stage connection_generation=%{public}s cycle=%{public}s stage=%{public}s "
+        "duration_ms=%{public}.3f elapsed_ms=%{public}.3f outcome=%{public}s "
+        "reason_code=%{public}s",
+        generation, cycle, stage, duration_ms, elapsed_ms, outcome, reason_code);
     return enif_make_atom(env, "ok");
 }
 
@@ -5817,6 +5939,7 @@ static ErlNifFunc nif_funcs[] = {
     {"color_scheme", 0, nif_color_scheme, 0},
     {"log", 1, nif_log, 0},
     {"log", 2, nif_log2, 0},
+    {"log_mobile_feed_stage", 7, nif_log_mobile_feed_stage, 0},
     {"set_transition", 1, nif_set_transition, ERL_NIF_DIRTY_JOB_CPU_BOUND},
     {"set_root", 1, nif_set_root, ERL_NIF_DIRTY_JOB_CPU_BOUND},
     {"set_theme", 1, nif_set_theme, 0},
