@@ -1643,10 +1643,11 @@ static ERL_NIF_TERM nif_log2(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]
 
 static const char *const mobile_feed_cycles[] = {"cold", "reconnect", "origin_switch"};
 static const char *const mobile_feed_stages[] = {
-    "app_start",           "profile_restored",         "dns_resolved",      "dependencies_ready",
-    "client_started",      "database_ready",           "root_started",      "connect_requested",
-    "transport_connected", "mobile_join_replied",      "snapshot_received", "snapshot_accepted",
-    "snapshot_rejected",   "first_cards_render_ready", "no_configuration",  "disconnected",
+    "app_start",           "profile_restored",  "dns_resolved",        "dependencies_ready",
+    "client_started",      "database_ready",    "root_started",        "connect_requested",
+    "tcp_connect_started", "tcp_connected",     "transport_connected", "mobile_join_replied",
+    "snapshot_received",   "snapshot_accepted", "snapshot_rejected",   "first_cards_render_ready",
+    "no_configuration",    "disconnected",
 };
 static const char *const mobile_feed_outcomes[] = {"started", "succeeded", "failed", "skipped"};
 static const char *const mobile_feed_reason_codes[] = {

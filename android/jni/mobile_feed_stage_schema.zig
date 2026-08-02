@@ -12,6 +12,8 @@ pub const stages = [_][]const u8{
     "database_ready",
     "root_started",
     "connect_requested",
+    "tcp_connect_started",
+    "tcp_connected",
     "transport_connected",
     "mobile_join_replied",
     "snapshot_received",
@@ -73,6 +75,8 @@ test "canonical 16-byte generation ids only" {
 
 test "atoms are exact allowlist members" {
     try std.testing.expect(allowedAtom("cold", &cycles));
+    try std.testing.expect(allowedAtom("tcp_connect_started", &stages));
+    try std.testing.expect(allowedAtom("tcp_connected", &stages));
     try std.testing.expect(allowedAtom("snapshot_accepted", &stages));
     try std.testing.expect(allowedAtom("succeeded", &outcomes));
     try std.testing.expect(allowedAtom("snapshot_version_regression", &reason_codes));
